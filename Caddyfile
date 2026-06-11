@@ -1,0 +1,18 @@
+# GITTO production reverse proxy — public TLS via Let's Encrypt (auto).
+# Lives next to docker-compose.prod.yml at the GITTO repo root on the deploy box.
+# Caddy obtains + renews the cert for $GITTO_DOMAIN automatically once the DNS
+# A-record points at this box and ports 80/443 are open.
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$GITTO_DOMAIN} {
+	encode gzip
+	reverse_proxy gitto-web:3000
+}
+
+# Redirect www → apex (canonical). Caddy auto-provisions a cert for it too.
+www.{$GITTO_DOMAIN} {
+	redir https://{$GITTO_DOMAIN}{uri} permanent
+}

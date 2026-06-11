@@ -1,0 +1,107 @@
+# GITTO — PRODUCTION compose (public · invite-only · multi-user · auth-on). GIT-ADR-023.
+#
+# PLACE AT THE GITTO REPO ROOT on the deploy box — the build contexts are ./apps/*
+# (clone github.com/Chris-TGP/gitto, drop this file + Caddyfile + .env.production in,
+# then run the commands below).
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+#   (migrations run automatically in the API entrypoint — no manual alembic step needed)
+#
+# Differences from the dev docker-compose.yml:
+#   • Caddy added — public Let's Encrypt TLS on your domain; the ONLY public service.
+#   • No self-demo repo mount — auth-on disables /repos/local/* (GIT-ADR-023), so the
+#     mount is moot. Seed the self-demo by URL-ingesting github.com/Chris-TGP/gitto instead.
+#   • DB has NO host port (internal Docker network only).
+#   • web is not host-published; only Caddy reaches it on the internal network.
+#   • Secrets have no insecure defaults — compose fails fast if they're unset.
+
+services:
+  gitto-db:
+    image: pgvector/pgvector:pg16
+    environment:
+      - POSTGRES_DB=${GITTO_DB_NAME:-gitto}
+      - POSTGRES_USER=${GITTO_DB_USER:-gitto}
+      - POSTGRES_PASSWORD=${GITTO_DB_PASSWORD:?set a strong GITTO_DB_PASSWORD in .env.production}
+    volumes:
+      - gitto-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  gitto-api:
+    build:
+      context: ./apps/api
+    volumes:
+      - gitto-clones:/clones
+    env_file:
+      - path: .env.production
+        required: true
+    environment:
+      - GITTO_BASE_REPO_DIR=/repos
+      - GITTO_CLONES_DIR=/clones
+      - GITTO_MAX_CLONE_BYTES=524288000
+      - GITTO_SCAN_FILE_LIMIT=5000
+      - GITTO_DATABASE_URL=postgresql+psycopg://${GITTO_DB_USER:-gitto}:${GITTO_DB_PASSWORD}@gitto-db:5432/${GITTO_DB_NAME:-gitto}
+    depends_on:
+      gitto-db:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  gitto-web:
+    build:
+      context: ./apps/web
+      args:
+        # Footer metadata — baked at build time (Next.js NEXT_PUBLIC_*).
+        # apps/web/Dockerfile already declares these ARGs + re-exports as ENV before `next build`.
+        # Pass them to show version/SHA chip and GitHub links in the footer.
+        - NEXT_PUBLIC_GITTO_REPO_URL=${NEXT_PUBLIC_GITTO_REPO_URL:-}
+        - NEXT_PUBLIC_GITTO_VERSION=${NEXT_PUBLIC_GITTO_VERSION:-}
+        - NEXT_PUBLIC_GITTO_SHA=${NEXT_PUBLIC_GITTO_SHA:-}
+    expose:
+      - "3000"
+    env_file:
+      - path: .env.production
+        required: true
+    environment:
+      - GITTO_API_BASE_URL=http://gitto-api:8000
+    depends_on:
+      - gitto-api
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - GITTO_DOMAIN=${GITTO_DOMAIN:?set GITTO_DOMAIN (e.g. gitto.example.com) in .env.production}
+      - ACME_EMAIL=${ACME_EMAIL:?set ACME_EMAIL for Let's Encrypt expiry notices}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - gitto-web
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+volumes:
+  gitto-db-data:
+  gitto-clones:
+  caddy-data:
+  caddy-config:

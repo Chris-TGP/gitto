@@ -1,0 +1,88 @@
+services:
+  gitto-db:
+    image: pgvector/pgvector:pg16
+    environment:
+      - POSTGRES_DB=${GITTO_DB_NAME:-gitto}
+      - POSTGRES_USER=${GITTO_DB_USER:-gitto}
+      - POSTGRES_PASSWORD=${GITTO_DB_PASSWORD:-gitto}
+    volumes:
+      - gitto-db-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:15432:5432"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  gitto-api:
+    build:
+      context: ./apps/api
+    volumes:
+      # Self-demo: mounts this repo into the container so GITTO can analyse itself out of the box.
+      # Remove or replace with your own projects directory for a different local-path setup.
+      - .:/repos/gitto:ro
+      - gitto-clones:/clones
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - GITTO_BASE_REPO_DIR=/repos
+      - GITTO_CLONES_DIR=/clones
+      - GITTO_MAX_CLONE_BYTES=524288000
+      # Provider selectors: override any of these in .env — env_file wins over these defaults.
+      # LLM provider (ADR-004): anthropic (default) | openai | ollama (on-prem, no key)
+      - GITTO_LLM_PROVIDER=${GITTO_LLM_PROVIDER:-anthropic}
+      - GITTO_OLLAMA_BASE_URL=${GITTO_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - GITTO_ANTHROPIC_MODEL=${GITTO_ANTHROPIC_MODEL:-claude-haiku-4-5}
+      # Keys go in .env only — never committed (SEC-008):
+      # GITTO_ANTHROPIC_API_KEY=...
+      # GITTO_OPENAI_API_KEY=...
+      # Embedding (ADR-012): ollama (default, local embeddinggemma) | openai | noop (keyword-only)
+      - GITTO_EMBEDDING_PROVIDER=${GITTO_EMBEDDING_PROVIDER:-ollama}
+      - GITTO_SCAN_FILE_LIMIT=5000
+      - GITTO_DATABASE_URL=postgresql+psycopg://${GITTO_DB_USER:-gitto}:${GITTO_DB_PASSWORD:-gitto}@gitto-db:5432/${GITTO_DB_NAME:-gitto}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      gitto-db:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  gitto-web:
+    build:
+      context: ./apps/web
+    ports:
+      - "127.0.0.1:3005:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - GITTO_API_BASE_URL=http://gitto-api:8000
+      # GITTO_DEFAULT_REPO_PATH: set in .env — local path shown in the search bar by default
+      # GITTO_DEFAULT_REPO_ID: set in .env — pre-load this repo on the landing page
+      # GITTO_DEFAULT_REPO_NAME: set in .env — display name for the default repo
+    depends_on:
+      - gitto-api
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  gitto-db-data:
+  gitto-clones:
